@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { AgentCard, Architect, Bucket, Check, CodexQuota, Gate, GitSnap, Layout, LogLine, Loop, Main, Roster, Turn, Usage, View, WaitReason, WaitingRow } from '../types'
+import type { AgentCard, Architect, Bucket, Check, CodexQuota, Gate, GitSnap, Layout, LogLine, Loop, Main, Roster, Turn, Usage, UsageWindow, View, WaitReason, WaitingRow } from '../types'
 import {
   DEFAULT_ARCHITECT,
   DEFAULT_GATE,
@@ -1488,63 +1488,43 @@ export const register: Register = (on, options) => {
       )
     }
 
-    // ---- Codex usage: percent used per window, a row each, as the main box shows Claude's
-    const codexMeters = cx ? [windowMeter('5h', cx.fiveHour, now), windowMeter('weekly', cx.weekly, now)] : []
+    // ---- Codex and AGY usage: one box per quota, percent used per window, a row each, as the main box shows Claude's
+    type QuotaWindows = { fiveHour?: UsageWindow; weekly?: UsageWindow }
+    type QuotaBox = { id: 'codex' | 'agy'; title: string; color: string; hotkey: string; atMs: number | undefined; onPress: () => void; meters: Meter[]; note: string | undefined }
+    const quotaMeters = (q: QuotaWindows | null): Meter[] => (q ? [windowMeter('5h', q.fiveHour, now), windowMeter('weekly', q.weekly, now)] : [])
+    const quotaRows = (meters: Meter[], note: string | undefined) => 3 + meters.length + (note ? 1 : 0)
+    const quotaSummary = (label: string, q: QuotaWindows) => `${label} ${windowShort('5h', q.fiveHour, now)} · ${windowShort('weekly', q.weekly, now)}`
+    const quotaPanel = (b: QuotaBox, w: number, isNarrow: boolean) => (
+      <Box flexDirection="column" borderStyle="round" borderColor={b.color} paddingX={1} width={w}>
+        <Box justifyContent="space-between">
+          <Text color={b.color} bold wrap="truncate">
+            {plain(b.title)}
+          </Text>
+          <Box flexShrink={0} columnGap={2}>
+            {isNarrow ? null : <Text dimColor>quota · used</Text>}
+            <Button
+              key={`${b.id}-refresh`}
+              plain
+              hotkey={b.hotkey}
+              label={b.atMs === undefined ? '↻' : `↻ ${ago(b.atMs, now)}`}
+              onPress={b.onPress}
+            />
+          </Box>
+        </Box>
+        {b.meters.map((row, i) => meterRow(`${b.id}-${i}`, row, meterLayout(b.meters, w), b.color))}
+        {b.note ? (
+          <Text dimColor wrap="truncate">
+            {plain(b.note)}
+          </Text>
+        ) : null}
+      </Box>
+    )
+    const codexMeters = quotaMeters(cx)
     const codexPanel = (w: number, isNarrow = false) =>
-      cx ? (
-        <Box flexDirection="column" borderStyle="round" borderColor={C.codex} paddingX={1} width={w}>
-          <Box justifyContent="space-between">
-            <Text color={C.codex} bold wrap="truncate">
-              {plain(`Codex · ${cx.model ?? '—'}${cx.effort ? ` · ${cx.effort}` : ''}`)}
-            </Text>
-            <Box flexShrink={0} columnGap={2}>
-              {isNarrow ? null : <Text dimColor>quota · used</Text>}
-              <Button
-                key="codex-refresh"
-                plain
-                hotkey="r"
-                label={cx.serverAtMs === undefined ? '↻' : `↻ ${ago(cx.serverAtMs, now)}`}
-                onPress={() => void askCodex($).catch(swallow)}
-              />
-            </Box>
-          </Box>
-          {codexMeters.map((row, i) => meterRow(`codex-${i}`, row, meterLayout(codexMeters, w), C.codex))}
-          {cx.note ? (
-            <Text dimColor wrap="truncate">
-              {plain(cx.note)}
-            </Text>
-          ) : null}
-        </Box>
-      ) : null
-
-    // ---- AGY usage: the Gemini quota, percent used per window, a row each, as the Codex box does
-    const agyMeters = aq ? [windowMeter('5h', aq.fiveHour, now), windowMeter('weekly', aq.weekly, now)] : []
+      cx ? quotaPanel({ id: 'codex', title: `Codex · ${cx.model ?? '—'}${cx.effort ? ` · ${cx.effort}` : ''}`, color: C.codex, hotkey: 'r', atMs: cx.serverAtMs, onPress: () => void askCodex($).catch(swallow), meters: codexMeters, note: cx.note }, w, isNarrow) : null
+    const agyMeters = quotaMeters(aq)
     const agyPanel = (w: number, isNarrow = false) =>
-      aq ? (
-        <Box flexDirection="column" borderStyle="round" borderColor={C.agy} paddingX={1} width={w}>
-          <Box justifyContent="space-between">
-            <Text color={C.agy} bold wrap="truncate">
-              AGY · Gemini
-            </Text>
-            <Box flexShrink={0} columnGap={2}>
-              {isNarrow ? null : <Text dimColor>quota · used</Text>}
-              <Button
-                key="agy-refresh"
-                plain
-                hotkey="g"
-                label={aq.readAtMs === undefined ? '↻' : `↻ ${ago(aq.readAtMs, now)}`}
-                onPress={() => void askAgy($).catch(swallow)}
-              />
-            </Box>
-          </Box>
-          {agyMeters.map((row, i) => meterRow(`agy-${i}`, row, meterLayout(agyMeters, w), C.agy))}
-          {aq.note ? (
-            <Text dimColor wrap="truncate">
-              {plain(aq.note)}
-            </Text>
-          ) : null}
-        </Box>
-      ) : null
+      aq ? quotaPanel({ id: 'agy', title: 'AGY · Gemini', color: C.agy, hotkey: 'g', atMs: aq.readAtMs, onPress: () => void askAgy($).catch(swallow), meters: agyMeters, note: aq.note }, w, isNarrow) : null
 
     // ---- branch: how many changed files no review has seen, and how many changed
     const gitPanel = (w: number, isNarrow = false) => {
@@ -1616,8 +1596,8 @@ export const register: Register = (on, options) => {
     // title, a row per window, and a note. The gap above the log is a row. Two boxes to a row take the taller one's rows, not both: the branch box then has the
     // sync and each count on a row, and the gate box wraps its summary and its buttons.
     const mainRows = 4 + usageMeters.length
-    const codexRows = cx ? 3 + codexMeters.length + (cx.note ? 1 : 0) : 0
-    const agyRows = panels.includes('agy') && aq ? 3 + agyMeters.length + (aq.note ? 1 : 0) : 0
+    const codexRows = cx ? quotaRows(codexMeters, cx.note) : 0
+    const agyRows = panels.includes('agy') && aq ? quotaRows(agyMeters, aq.note) : 0
     const gitRows = gs ? 4 + (canUnfold(gs) ? 1 : 0) + pathRows(gs, v.gitOpen) : 0
     const gateRows = 6 + (v.gateOpen ? 5 : 0)
     const inner = (pairing?.[1] ?? W) - PANEL_FRAME
@@ -1771,8 +1751,8 @@ export const register: Register = (on, options) => {
       const windows = claudeWindows(u.limits, now)
       const vitals = [
         fableWindow ? windowShort(fb?.isStale ? 'Fable~' : 'Fable', fableWindow, now) : null,
-        cx ? `Codex ${windowShort('5h', cx.fiveHour, now)} · ${windowShort('weekly', cx.weekly, now)}` : null,
-        aq && panels.includes('agy') ? `AGY ${windowShort('5h', aq.fiveHour, now)} · ${windowShort('weekly', aq.weekly, now)}` : null,
+        cx ? quotaSummary('Codex', cx) : null,
+        aq && panels.includes('agy') ? quotaSummary('AGY', aq) : null,
         gs ? `🔀 ${gs.branch} ${unreviewedLabel(gs)} · ${changedLabel(gs)}` : null,
       ].filter(Boolean)
       const live = [...cards.filter(c => c.status === 'running'), ...cards.filter(c => c.status !== 'running').reverse()].slice(0, Math.max(1, 3 - (vitals.length > 0 ? 1 : 0) - (banner ? 1 : 0)))
