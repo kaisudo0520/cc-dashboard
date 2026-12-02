@@ -25,6 +25,7 @@ import {
   windowView,
 } from '../hooks/core'
 import type { GitSnap } from '../types'
+import { AGY_USAGE_SAMPLE } from './fixtures/agy-usage-sample'
 
 // The panels cc-dashboard adds to Flightdeck: Codex's usage windows and the branch panel (how many
 // changed files no review has seen, and how many changed). A stand-in engine answers the reads.
@@ -61,6 +62,15 @@ const STATUS = z(
 type GitAnswer = { exitCode: number; stdout: string }
 type World = {
   home?: string
+  /** LOCALAPPDATA: unset (the default) means no agy to read. */
+  localAppData?: string
+  /** Whether agy.exe is there to stat. */
+  agyExists: boolean
+  /** What `agy usage --json` answers; `agyHold` keeps the answer back until it settles. */
+  agyOut: GitAnswer
+  agyHold: Promise<void> | null
+  agyCalls: (readonly string[])[]
+  agyStats: string[]
   systemRoot?: string
   files: Record<string, string>
   rollout: string
@@ -87,10 +97,16 @@ type World = {
 // On Windows the engine resolves a drive-less path like /home/me to C:\home\me before the fs hooks see it;
 // the fakes below are keyed by POSIX paths, so compare on the normalised form.
 const norm = (p: string) => p.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/')
+const isAgy = (path: string) => norm(path).endsWith('/agy/bin/agy.exe')
 const engine = (on: On, world: Partial<World> = {}) => {
   const w: World = {
     home: HOME,
     systemRoot: SYSTEM_ROOT,
+    agyExists: true,
+    agyOut: { exitCode: 0, stdout: '' },
+    agyHold: null,
+    agyCalls: [],
+    agyStats: [],
     files: {},
     rollout: '',
     git: null,
@@ -145,7 +161,9 @@ const engine = (on: On, world: Partial<World> = {}) => {
     return { value: undefined }
   })
   on('prompt.submit', (_$, e) => ({ text: e.text }))
-  on('env.get', (_$, e) => ({ value: e.name === 'USERPROFILE' ? w.home : e.name === 'SystemRoot' ? w.systemRoot : undefined }))
+  on('env.get', (_$, e) => ({
+    value: e.name === 'USERPROFILE' ? w.home : e.name === 'SystemRoot' ? w.systemRoot : e.name === 'LOCALAPPDATA' ? w.localAppData : undefined,
+  }))
   on('fs.list', (_$, e) => {
     const names = DIRS[norm(e.path)] ?? w.dirs[norm(e.path)]
     return names === undefined ? { deny: `no such directory: ${e.path}` } : { value: names.map(n => ({ ...n, size: 100, mtimeMs: 0, isLink: false })) }
@@ -154,9 +172,20 @@ const engine = (on: On, world: Partial<World> = {}) => {
     const file = w.files[norm(e.path)]
     return file === undefined ? { deny: `no such file: ${e.path}` } : { value: file }
   })
-  on('fs.stat', (_$, e) => ({ value: { kind: 'file' as const, size: 0, mtimeMs: 0, isLink: false, ...(e.resolve ? { realPath: e.path } : {}) } }))
-  on('process.run', (_$, e) => {
+  on('fs.stat', (_$, e) => {
+    if (isAgy(e.path)) {
+      w.agyStats.push(norm(e.path))
+      if (!w.agyExists) return { deny: `no such file: ${e.path}` }
+    }
+    return { value: { kind: 'file' as const, size: 0, mtimeMs: 0, isLink: false, ...(e.resolve ? { realPath: e.path } : {}) } }
+  })
+  on('process.run', async (_$, e) => {
     const done = (a: GitAnswer) => ({ value: { stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...a } })
+    if (isAgy(e.argv[0] ?? '')) {
+      w.agyCalls.push(e.argv)
+      await w.agyHold
+      return done(w.agyOut)
+    }
     if (e.argv[0] === 'git') {
       w.gitCalls.push(e.argv)
       if (w.git === null) return done({ exitCode: 128, stdout: '' })
@@ -695,4 +724,189 @@ test('the schedule never asks the server; ↻ (hotkey r) on the Codex box does, 
   expect((await after.find({ key: 'codex-refresh' }))?.props.label).toBe('↻ 3m ago')
   expect(await after.find({ text: /^ +8%$/ })).toBeDefined()
   await after.unmount()
+})
+
+// ---------------------------------------------------------------- AGY (Gemini) usage
+
+const LOCAL = 'C:/Users/me/AppData/Local'
+const AGY_EXE = `${LOCAL}/agy/bin/agy.exe`
+const AGY_OK: GitAnswer = { exitCode: 0, stdout: JSON.stringify(AGY_USAGE_SAMPLE) }
+const AGY_DOWN: GitAnswer = { exitCode: 1, stdout: '' }
+const withAgy = (over: Partial<World> = {}): Partial<World> => ({ localAppData: LOCAL, agyOut: AGY_OK, ...over })
+const settle = () => new Promise(done => setTimeout(done, 20))
+
+test('the AGY panel shows the Gemini windows as percent used, read from agy under LOCALAPPDATA, and says when', async ($, on) => {
+  const { w, clock } = engine(on, withAgy())
+  await refresh($) // the pane is hidden: refresh reads anyway
+  expect(w.agyCalls).toEqual([[AGY_EXE, 'usage', '--json']])
+  await clock.advance(3 * 60_000)
+  for (const cols of [64, 78, 120]) {
+    const ui = await $.ui.mount(props(cols))
+    expect(await ui.find({ text: 'AGY · Gemini' })).toBeDefined()
+    expect(await ui.find({ text: /^ +2%/ })).toBeDefined()
+    expect(await ui.find({ text: /^ +20%/ })).toBeDefined()
+    expect(await ui.find({ text: /^ AGY$/ })).toBeDefined()
+    const button = await ui.find({ key: 'agy-refresh' })
+    expect([button?.props.label, button?.props.hotkey]).toEqual(['↻ 3m ago', 'g'])
+    await ui.unmount()
+  }
+})
+
+for (const [why, world] of [['without LOCALAPPDATA', { localAppData: undefined }], ['without agy.exe', { agyExists: false }]] as const) {
+  test(`${why} there is no AGY panel, no legend entry and no process`, async ($, on) => {
+    const { w } = engine(on, withAgy(world))
+    await refresh($)
+    const ui = await $.ui.mount(props(64))
+    expect(await ui.find({ text: /^AGY/ })).toBeUndefined()
+    expect(await ui.find({ text: /^ AGY$/ })).toBeUndefined()
+    expect(await ui.find({ key: 'agy-refresh' })).toBeUndefined()
+    expect(w.agyCalls.length).toBe(0)
+    await ui.unmount()
+  })
+}
+
+test('a panels list without agy hides the AGY box, its legend entry and its summary', { options: { panels: 'main,codex,git,gate,log' } }, async ($, on) => {
+  engine(on, withAgy())
+  await refresh($)
+  const ui = await $.ui.mount(props(64))
+  expect(await ui.find({ text: /^AGY/ })).toBeUndefined()
+  expect(await ui.find({ text: /^ AGY$/ })).toBeUndefined()
+  await ui.unmount()
+  const inline = await $.ui.mount(props(110, 'inline'))
+  expect(await inline.find({ text: /AGY 5h/ })).toBeUndefined()
+  await inline.unmount()
+})
+
+test('AGY is read only while the pane shows, every 5 minutes, after a failed read as after a good one', async ($, on) => {
+  const { w, clock } = engine(on, withAgy())
+  await $.session.start({ cwd: '/repo' } as never)
+  await clock.advance(5_000)
+  await settle()
+  expect(w.agyCalls.length).toBe(0) // hidden: nothing is run
+  w.shown = true
+  await clock.advance(2_000)
+  await settle()
+  expect(w.agyCalls.length).toBe(1)
+  await clock.advance(4 * 60_000)
+  await settle()
+  expect(w.agyCalls.length).toBe(1) // not yet due
+  await clock.advance(61_000)
+  await settle()
+  expect(w.agyCalls.length).toBe(2)
+
+  w.agyOut = AGY_DOWN
+  await clock.advance(302_000)
+  await settle()
+  expect(w.agyCalls.length).toBe(3)
+  await clock.advance(4 * 60_000)
+  await settle()
+  expect(w.agyCalls.length).toBe(3) // a failure waits as long as a success
+  await clock.advance(61_000)
+  await settle()
+  expect(w.agyCalls.length).toBe(4)
+})
+
+test('a failed read keeps the last windows and says why; the next good read clears the note', async ($, on) => {
+  const { w } = engine(on, withAgy())
+  await refresh($)
+  w.agyOut = AGY_DOWN
+  await refresh($)
+  const ui = await $.ui.mount(props(64))
+  expect(await ui.find({ text: /^ +2%/ })).toBeDefined()
+  expect(await ui.find({ text: /^ +20%/ })).toBeDefined()
+  expect(await ui.find({ text: 'agy usage unavailable' })).toBeDefined()
+  await ui.unmount()
+  w.agyOut = AGY_OK
+  await refresh($)
+  const again = await $.ui.mount(props(64))
+  expect(await again.find({ text: 'agy usage unavailable' })).toBeUndefined()
+  await again.unmount()
+})
+
+test('a first read that fails shows the AGY box with its note and no figures', async ($, on) => {
+  engine(on, withAgy({ agyOut: AGY_DOWN }))
+  await refresh($)
+  const ui = await $.ui.mount(props(64))
+  expect(await ui.find({ text: 'AGY · Gemini' })).toBeDefined()
+  expect(await ui.find({ text: 'agy usage unavailable' })).toBeDefined()
+  expect(await ui.find({ text: /^5h +—$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the button, the refresh command and the schedule never start a second agy while one runs; it unlocks when it ends', async ($, on) => {
+  const { w, clock } = engine(on, withAgy())
+  await $.session.start({ cwd: '/repo' } as never)
+  await refresh($)
+  expect(w.agyCalls.length).toBe(1)
+  let release: () => void = () => undefined
+  w.agyHold = new Promise<void>(done => {
+    release = done
+  })
+  const ui = await $.ui.mount(props(64))
+  await ui.press({ key: 'agy-refresh' })
+  await settle()
+  expect(w.agyCalls.length).toBe(2)
+  await ui.press({ key: 'agy-refresh' })
+  const asked = refresh($)
+  await settle()
+  expect(w.agyCalls.length).toBe(2)
+  // The pane shows and the 5 minutes since the first read have passed: the schedule is due, but a read is under way.
+  w.shown = true
+  await clock.advance(310_000)
+  await settle()
+  expect(w.agyCalls.length).toBe(2) // one process for the four asks
+  release()
+  await asked
+  await settle()
+  w.agyHold = null
+  await ui.press({ key: 'agy-refresh' })
+  await settle()
+  expect(w.agyCalls.length).toBe(3) // free again
+  await ui.unmount()
+})
+
+test('/dashboard reset and a /clear leave the AGY reading alone', async ($, on) => {
+  const { w } = engine(on, withAgy())
+  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
+  await refresh($)
+  await $.command.run({ command: 'dashboard', args: 'reset', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 120 } })
+  await $.session.end({ reason: 'clear', sessionId: 's' } as never)
+  const ui = await $.ui.mount(props(64))
+  expect(await ui.find({ text: /^ +20%/ })).toBeDefined()
+  expect(w.agyCalls.length).toBe(1)
+  await ui.unmount()
+})
+
+test('drawing again starts no process and stats nothing', async ($, on) => {
+  const { w } = engine(on, withAgy())
+  await refresh($)
+  const [calls, stats] = [w.agyCalls.length, w.agyStats.length]
+  for (const cols of [64, 78, 120]) await (await $.ui.mount(props(cols))).unmount()
+  expect([w.agyCalls.length, w.agyStats.length]).toEqual([calls, stats])
+})
+
+test('the inline summary has AGY right after Codex on the same row and stays within 8 rows', async ($, on) => {
+  engine(on, { ...repo(), ...withAgy(), rollout: codexLine(13, inSeconds(HOUR_MS), 40, inSeconds(24 * HOUR_MS)) })
+  let n = 0
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: `m${++n}` }))
+  await refresh($)
+  await $.turn.start({ text: 'go', turnId: 'M1' })
+  for (const d of ['one', 'two', 'three', 'four', 'five']) {
+    await $.agent.spawn({
+      prompt: d,
+      description: `task ${d}`,
+      subagentType: 'general-purpose',
+      tool_use_id: `s-${d}`,
+      provider: { plugin: 'engine', tier: 'core' },
+      parentModel: 'claude-opus-5-5',
+      background: true,
+      fork: false,
+    } as never)
+  }
+  const ui = await $.ui.mount(props(110, 'inline'))
+  const root = (await ui.drawn()) as { children?: unknown[] }
+  expect((root.children ?? []).filter(Boolean).length <= 8).toBe(true)
+  expect(await ui.find({ text: /Codex 5h 13% · weekly 40%   AGY 5h 2% · weekly 20%   🔀 main unreviewed 2 files · changed 2 files/ })).toBeDefined()
+  expect(await ui.find({ text: /\+3 more agents/ })).toBeDefined()
+  await ui.unmount()
 })

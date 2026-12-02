@@ -95,6 +95,7 @@ import {
 import type { ColumnRow, Config, Meter, Panel, PairRow } from './core'
 import { describeCodex } from './lib/codex'
 import { ROLLOUT_QUERY, mergeCodex, readCodexQuota } from './lib/codex-quota'
+import { AGY_POLL_MS, mergeAgy, readAgyQuota } from './lib/agy-quota'
 import { FABLE_POLL_MS, fableFromUsage, nextFableDelay } from './lib/fable'
 import { backgroundIdOf, parseNotifications } from './lib/notify'
 import { serial } from './lib/serial'
@@ -127,6 +128,7 @@ const receipt = atom({ plugin: 'cc-dashboard', key: 'receipt' } as const, null)
 const view = atom({ plugin: 'cc-dashboard', key: 'view' } as const, DEFAULT_VIEW)
 const roster = atom({ plugin: 'cc-dashboard', key: 'roster' } as const, DEFAULT_ROSTER)
 const codex = atom({ plugin: 'cc-dashboard', key: 'codex' } as const, null)
+const agy = atom({ plugin: 'cc-dashboard', key: 'agy' } as const, null)
 const git = atom({ plugin: 'cc-dashboard', key: 'git' } as const, null)
 const fable = atom({ plugin: 'cc-dashboard', key: 'fable' } as const, null)
 const waiting = atom({ plugin: 'cc-dashboard', key: 'waiting' } as const, null)
@@ -340,6 +342,25 @@ async function askCodex($: EngineInterface) {
   }
 }
 
+// ---------------------------------------------------------------- AGY usage
+// The Gemini quota of the Antigravity CLI (see ./lib/agy-quota): `agy usage --json` run from
+// %LOCALAPPDATA%/agy/bin (never found through PATH), which spends no tokens. Without LOCALAPPDATA or the
+// binary nothing is run and the panel stays hidden. agy's own login is never read; the CLI uses it.
+
+async function refreshAgy($: EngineInterface) {
+  const reading = await readAgyQuota(await $.env.get('LOCALAPPDATA'), {
+    stat: path => $.fs.stat(path),
+    run: (argv, init) => $.process.run(argv, init),
+    now: () => $.clock.now(),
+  })
+  await update($, agy, old => (reading === null ? null : mergeAgy(old, reading)))
+}
+
+// ↻ on the AGY box, and /dashboard refresh: reads now, unless a read is already under way; the schedule starts over.
+async function askAgy($: EngineInterface) {
+  if (!busy.has('agy')) await runSource($, 'agy')
+}
+
 // ---------------------------------------------------------------- branch (git)
 // The session's repository, read with read-only git (the commands are spelled in ./lib/git-tree).
 // A changed file is unreviewed when the last review did not see its contents as they are now. What
@@ -541,13 +562,13 @@ async function codexSettled($: EngineInterface, id: string, ran: { deny?: string
 }
 
 // ---------------------------------------------------------------- polling
-// Fable, Codex, git and the other sessions' waits are read on their own schedules, and only while
+// Fable, Codex, AGY, git and the other sessions' waits are read on their own schedules, and only while
 // the pane is showing: a pane nobody sees costs no request and no process. One pump looks every 2
 // seconds and starts whichever is due and not already running.
 
-type Source = 'fable' | 'codex' | 'git' | 'others'
-const SOURCES: readonly Source[] = ['fable', 'codex', 'git', 'others']
-const dueAt: Record<Source, number> = { fable: 0, codex: 0, git: 0, others: 0 }
+type Source = 'fable' | 'codex' | 'agy' | 'git' | 'others'
+const SOURCES: readonly Source[] = ['fable', 'codex', 'agy', 'git', 'others']
+const dueAt: Record<Source, number> = { fable: 0, codex: 0, agy: 0, git: 0, others: 0 }
 const busy = new Set<Source>()
 let pump: Timer | undefined
 
@@ -563,6 +584,9 @@ async function readSource($: EngineInterface, source: Source): Promise<number> {
     case 'codex':
       await refreshCodex($)
       return 300_000
+    case 'agy':
+      await refreshAgy($)
+      return AGY_POLL_MS
     case 'git':
       await refreshGit($)
       return 30_000
@@ -574,7 +598,7 @@ async function readSource($: EngineInterface, source: Source): Promise<number> {
 // A read that throws is tried again after the usual wait, or for Fable after its next backoff.
 function failureWait(source: Source) {
   if (source === 'fable') return (fableDelayMs = nextFableDelay(fableDelayMs, false, undefined))
-  return source === 'codex' ? 300_000 : source === 'git' ? 30_000 : 5_000
+  return source === 'codex' ? 300_000 : source === 'agy' ? AGY_POLL_MS : source === 'git' ? 30_000 : 5_000
 }
 
 async function runSource($: EngineInterface, source: Source) {
@@ -663,8 +687,8 @@ export const register: Register = (on, options) => {
     if (verb === 'refresh') {
       // Read now, whether or not the pane shows; the schedules start over from here. Fable keeps its own.
       sessionsAt = 0
-      await Promise.all([askCodex($), ...(['git', 'others'] as const).filter(src => !busy.has(src)).map(src => runSource($, src))])
-      return { text: 'Asked the server for Codex usage, and read the branch and the other sessions waiting on you again.' }
+      await Promise.all([askCodex($), askAgy($), ...(['git', 'others'] as const).filter(src => !busy.has(src)).map(src => runSource($, src))])
+      return { text: 'Asked the server for Codex usage, read the AGY (Gemini) usage, the branch and the other sessions waiting on you again.' }
     }
     if (verb === 'layout') {
       const layout: Layout | null = arg === 'compact' || arg === 'wide' || arg === 'auto' || arg === 'mini' ? arg : null
@@ -676,7 +700,7 @@ export const register: Register = (on, options) => {
     const opened = await openPane($, cfg.dockPercent, { focus: true })
     if (!opened.isPlaced) return { text: `Dashboard is not shown yet: ${opened.reason}` }
     void pumpPolls($).catch(swallow)
-    return { text: 'Dashboard opened and brought to the front when the prompt is free (Esc returns to the prompt; ctrl+x tab focuses it). 1-6 expand cards, f/s/o open the gate rows, u lists the unreviewed files, r asks the server for Codex usage.' }
+    return { text: 'Dashboard opened and brought to the front when the prompt is free (Esc returns to the prompt; ctrl+x tab focuses it). 1-6 expand cards, f/s/o open the gate rows, u lists the unreviewed files, r asks the server for Codex usage, g reads the AGY usage.' }
   })
 
   on('classic.UserPromptSubmit', async ($, e, next) => {
@@ -1007,7 +1031,7 @@ export const register: Register = (on, options) => {
     const els = $.ui.resolve(e)
     const { Box, Text, Button } = els
     const hasClient = 'Client' in els
-    const [m, u, a, g, cards, lp, lines, t, r, v, now, cx, gs, fb, others] = await Promise.all([
+    const [m, u, a, g, cards, lp, lines, t, r, v, now, cx, aq, gs, fb, others] = await Promise.all([
       getMain($),
       getUsage($),
       getArchitect($),
@@ -1020,6 +1044,7 @@ export const register: Register = (on, options) => {
       getView($),
       $.clock.now(),
       read($, codex),
+      read($, agy),
       read($, git),
       read($, fable),
       read($, waitingOthers),
@@ -1041,6 +1066,7 @@ export const register: Register = (on, options) => {
     const isEmpty: Record<Panel, boolean> = {
       main: false,
       codex: cx === null,
+      agy: aq === null,
       git: gs === null,
       architect: !showArchitect,
       gate: g.recent.length === 0 && gateSummary(g).total === 0,
@@ -1052,7 +1078,7 @@ export const register: Register = (on, options) => {
     const panels = cfg.panels.filter(p => !isEmpty[p])
     // The single column seats two panels to a row when the pane is wide enough and the person left the layout on auto.
     const pairing = layout === 'auto' && !isWide ? pairWidths(W) : null
-    // The context is a line of its own under the main box (under the Codex box when that comes next), once it is read.
+    // The context is a line of its own under the main box (under the Codex and AGY boxes when those come next), once it is read.
     const ctxMeter: Meter | null =
       u.pct !== null
         ? { label: 'Context', pct: Math.round(u.pct), isStale: false, detail: u.tokens !== null ? `${kTokens(u.tokens)}/${kTokens(u.window)}` : '' }
@@ -1491,6 +1517,35 @@ export const register: Register = (on, options) => {
         </Box>
       ) : null
 
+    // ---- AGY usage: the Gemini quota, percent used per window, a row each, as the Codex box does
+    const agyMeters = aq ? [windowMeter('5h', aq.fiveHour, now), windowMeter('weekly', aq.weekly, now)] : []
+    const agyPanel = (w: number, isNarrow = false) =>
+      aq ? (
+        <Box flexDirection="column" borderStyle="round" borderColor={C.agy} paddingX={1} width={w}>
+          <Box justifyContent="space-between">
+            <Text color={C.agy} bold wrap="truncate">
+              AGY · Gemini
+            </Text>
+            <Box flexShrink={0} columnGap={2}>
+              {isNarrow ? null : <Text dimColor>quota · used</Text>}
+              <Button
+                key="agy-refresh"
+                plain
+                hotkey="g"
+                label={aq.readAtMs === undefined ? '↻' : `↻ ${ago(aq.readAtMs, now)}`}
+                onPress={() => void askAgy($).catch(swallow)}
+              />
+            </Box>
+          </Box>
+          {agyMeters.map((row, i) => meterRow(`agy-${i}`, row, meterLayout(agyMeters, w), C.agy))}
+          {aq.note ? (
+            <Text dimColor wrap="truncate">
+              {plain(aq.note)}
+            </Text>
+          ) : null}
+        </Box>
+      ) : null
+
     // ---- branch: how many changed files no review has seen, and how many changed
     const gitPanel = (w: number, isNarrow = false) => {
       if (!gs) return null
@@ -1557,11 +1612,12 @@ export const register: Register = (on, options) => {
 
     // ---- log: whatever rows the other panels leave, 4 to 8
     // The main box: its frame, title and effort line, then a row per usage window; the context is a line
-    // under it (or under the Codex box) and a blank row below that. The Codex box: its frame and title,
-    // a row per window, and its note. The gap above the log is a row. Two boxes to a row take the taller one's rows, not both: the branch box then has the
+    // under it (or under the Codex and AGY boxes) and a blank row below that. The Codex and AGY boxes: their frame and
+    // title, a row per window, and a note. The gap above the log is a row. Two boxes to a row take the taller one's rows, not both: the branch box then has the
     // sync and each count on a row, and the gate box wraps its summary and its buttons.
     const mainRows = 4 + usageMeters.length
     const codexRows = cx ? 3 + codexMeters.length + (cx.note ? 1 : 0) : 0
+    const agyRows = panels.includes('agy') && aq ? 3 + agyMeters.length + (aq.note ? 1 : 0) : 0
     const gitRows = gs ? 4 + (canUnfold(gs) ? 1 : 0) + pathRows(gs, v.gitOpen) : 0
     const gateRows = 6 + (v.gateOpen ? 5 : 0)
     const inner = (pairing?.[1] ?? W) - PANEL_FRAME
@@ -1571,7 +1627,7 @@ export const register: Register = (on, options) => {
       // A plain button with a hotkey is drawn `f: file 1`.
       wrapRows(GATE_BUCKETS.map(b => 3 + cells(gateButtonLabel(b))), inner, 2) +
       (v.gateOpen ? 5 : 0)
-    const mainBlock = isPaired('main', 'codex') ? Math.max(mainRows, codexRows) : mainRows + codexRows
+    const mainBlock = (isPaired('main', 'codex') ? Math.max(mainRows, codexRows) : mainRows + codexRows) + agyRows
     const gitBlock = isPaired('git', 'gate') ? Math.max(gitRows + 2, gateWrapped) : gitRows + gateRows
     // The main box's flow line under it is a row of its own.
     const used = 2 + (banner ? 1 : 0) + mainBlock + (panels.includes('main') ? 1 : 0) + (ctxMeter ? 2 : 0) + 1 + gitBlock + (showArchitect ? 6 : 0) + (cards.length > cfg.maxCards ? 3 + Math.min(6, cards.length) : 8) + (expandedCard ? 8 : 0) + (lp.length ? 1 : 0) + 3
@@ -1607,19 +1663,21 @@ export const register: Register = (on, options) => {
         ? mainPanel(w, isNarrow)
         : p === 'codex'
           ? codexPanel(w, isNarrow)
-          : p === 'git'
-            ? gitPanel(w, isNarrow)
-            : p === 'architect'
-          ? architectPanel(w)
-          : p === 'gate'
-            ? gatePanel(w, isNarrow)
-            : p === 'agents'
-              ? agentsPanel(w)
-              : p === 'loops'
-                ? loopsPanel(w)
-                : p === 'receipt'
-                  ? receiptPanel(w)
-                  : logPanel(w)
+          : p === 'agy'
+            ? agyPanel(w, isNarrow)
+            : p === 'git'
+              ? gitPanel(w, isNarrow)
+              : p === 'architect'
+                ? architectPanel(w)
+                : p === 'gate'
+                  ? gatePanel(w, isNarrow)
+                  : p === 'agents'
+                    ? agentsPanel(w)
+                    : p === 'loops'
+                      ? loopsPanel(w)
+                      : p === 'receipt'
+                        ? receiptPanel(w)
+                        : logPanel(w)
 
     // Panels with the flow between them; the agents panel draws its own rails. A pair has no rail above
     // it: two boxes side by side, stretched to the taller one's height.
@@ -1630,6 +1688,15 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column" width={w}>
         {ps.map((p, i) => {
           if (p === 'ctx') return ctxLine(w)
+          // Paired widths: the AGY box takes the left half and the right half stays blank, room for a further quota box.
+          if (p === 'agy' && pairing) {
+            return (
+              <Box flexDirection="row" columnGap={1} width={w}>
+                {agyPanel(pairing[0], true)}
+                <Box width={pairing[1]} />
+              </Box>
+            )
+          }
           if (typeof p !== 'string') {
             const [leftW, rightW] = pairWidths(w) ?? [w, w]
             // In a pair the line runs under the main box alone, on the main box's side.
@@ -1651,7 +1718,7 @@ export const register: Register = (on, options) => {
           }
           const prev = ps[i - 1]
           const link =
-            i === 0 || prev === 'main' || p === 'codex' || p === 'git' || p === 'agents' || prev === 'agents' || p === 'log' || p === 'loops' || prev === 'loops'
+            i === 0 || prev === 'main' || p === 'codex' || p === 'agy' || p === 'git' || p === 'agents' || prev === 'agents' || p === 'log' || p === 'loops' || prev === 'loops'
               ? null
               : rail(`link-${p}`, p === 'architect' ? advising : m.isRunning, p === 'architect' ? C.arch : C.main, w)
           return (
@@ -1700,11 +1767,12 @@ export const register: Register = (on, options) => {
     // Inline above the prompt (the terminal's main screen), the pane is a summary of at most 8 rows.
     const isMini = layout === 'mini' || (layout === 'auto' && e.props.placement === 'inline')
     if (isMini) {
-      // Codex and the branch share one row; while it shows, one agent row fewer keeps the summary at 8.
+      // Codex, AGY and the branch share one row; while it shows, one agent row fewer keeps the summary at 8.
       const windows = claudeWindows(u.limits, now)
       const vitals = [
         fableWindow ? windowShort(fb?.isStale ? 'Fable~' : 'Fable', fableWindow, now) : null,
         cx ? `Codex ${windowShort('5h', cx.fiveHour, now)} · ${windowShort('weekly', cx.weekly, now)}` : null,
+        aq && panels.includes('agy') ? `AGY ${windowShort('5h', aq.fiveHour, now)} · ${windowShort('weekly', aq.weekly, now)}` : null,
         gs ? `🔀 ${gs.branch} ${unreviewedLabel(gs)} · ${changedLabel(gs)}` : null,
       ].filter(Boolean)
       const live = [...cards.filter(c => c.status === 'running'), ...cards.filter(c => c.status !== 'running').reverse()].slice(0, Math.max(1, 3 - (vitals.length > 0 ? 1 : 0) - (banner ? 1 : 0)))
@@ -1779,6 +1847,7 @@ export const register: Register = (on, options) => {
         { label: cfg.gateLabel.toLowerCase(), color: C.gate },
         ...(showArchitect ? [{ label: cfg.architectLabel.toLowerCase(), color: C.arch }] : []),
         ...(panels.includes('codex') ? [{ label: 'Codex', color: C.codex }] : []),
+        ...(panels.includes('agy') ? [{ label: 'AGY', color: C.agy }] : []),
         ...(panels.includes('git') ? [{ label: 'branch', color: C.branch }] : []),
       ],
       W,
@@ -1787,7 +1856,7 @@ export const register: Register = (on, options) => {
     const body = isWide ? (
       <Box flexDirection="column">
         <Box columnGap={2}>
-          {column(withContext(panels.filter(p => p === 'main' || p === 'codex' || p === 'architect' || p === 'gate')), colW)}
+          {column(withContext(panels.filter(p => p === 'main' || p === 'codex' || p === 'agy' || p === 'architect' || p === 'gate')), colW)}
           {column(panels.filter(p => p === 'git' || p === 'agents' || p === 'loops' || p === 'receipt'), colW)}
         </Box>
         {panels.includes('log') ? logPanel(W) : null}

@@ -3,6 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { PALETTES, cells } from '../hooks/core'
+import { AGY_USAGE_SAMPLE } from './fixtures/agy-usage-sample'
 
 // The single-column pane seats main|Codex and branch|gate side by side from 70 columns. A stand-in
 // engine answers the reads (as dashboard-extras does); the test kit hands back the tree, not its paint,
@@ -28,8 +29,11 @@ const STATUS = z('# branch.oid abc', '# branch.head main', '# branch.upstream or
 const GIT = { top: { exitCode: 0, stdout: 'N:/repo\n' }, status: { exitCode: 0, stdout: STATUS }, hash: { exitCode: 0, stdout: 'h1\nh2\n' } }
 
 const norm = (p: string) => p.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/')
-// What the pane may read: Codex's newest rollout and a repository, each switched off by a flag.
-const engine = (on: On, world: { codex?: boolean; git?: boolean } = {}) => {
+const LOCAL = 'C:/Users/me/AppData/Local'
+// What the pane may read: Codex's newest rollout, a repository and the agy CLI, each switched on or off by a flag
+// (agy: 'sample' answers a real usage reading, 'down' a failed run; unset, there is no agy).
+// `world` is read when a call comes, so a test can change what agy answers between reads.
+const engine = (on: On, world: { codex?: boolean; git?: boolean; agy?: 'sample' | 'down' } = {}) => {
   const { codex = true, git = true } = world
   // Without a home directory the pane finds no Codex at all (with one and no rollout it says "no usage recorded yet").
   const clock = mock.clock(on, { now: NOW })
@@ -59,7 +63,9 @@ const engine = (on: On, world: { codex?: boolean; git?: boolean } = {}) => {
   on('session.id', () => ({ value: 'session-a' }))
   on('session.authorize', () => ({ value: null }))
   on('prompt.submit', (_$, e) => ({ text: e.text }))
-  on('env.get', (_$, e) => ({ value: e.name === 'USERPROFILE' ? (codex ? HOME : undefined) : e.name === 'SystemRoot' ? SYSTEM_ROOT : undefined }))
+  on('env.get', (_$, e) => ({
+    value: e.name === 'USERPROFILE' ? (codex ? HOME : undefined) : e.name === 'SystemRoot' ? SYSTEM_ROOT : e.name === 'LOCALAPPDATA' && world.agy !== undefined ? LOCAL : undefined,
+  }))
   on('fs.list', (_$, e) => {
     const names = DIRS[norm(e.path)]
     return names === undefined ? { deny: `no such directory: ${e.path}` } : { value: names.map(n => ({ ...n, size: 100, mtimeMs: 0, isLink: false })) }
@@ -68,6 +74,7 @@ const engine = (on: On, world: { codex?: boolean; git?: boolean } = {}) => {
   on('fs.stat', (_$, e) => ({ value: { kind: 'file' as const, size: 0, mtimeMs: 0, isLink: false, ...(e.resolve ? { realPath: e.path } : {}) } }))
   on('process.run', (_$, e) => {
     const done = (a: { exitCode: number; stdout: string }) => ({ value: { stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...a } })
+    if (norm(e.argv[0] ?? '').endsWith('/agy/bin/agy.exe')) return done({ exitCode: world.agy === 'down' ? 1 : 0, stdout: JSON.stringify(AGY_USAGE_SAMPLE) })
     if (e.argv[0] === 'git') {
       if (!git) return done({ exitCode: 128, stdout: '' })
       if (e.argv.includes('rev-parse')) return done(GIT.top)
@@ -547,4 +554,141 @@ test('two to a row, the main flow line runs under the main box alone', async ($,
   const flow = await ui.find({ key: 'main-flow' })
   expect(flow?.props.width).toBe(kids(row)[0]?.props?.width)
   await ui.unmount()
+})
+
+// ---------------------------------------------------------------- the AGY box
+
+const AGY = /^AGY · Gemini/
+const NOTHING = /^$/
+/** The row Box that seats the AGY box at the left pair width and leaves the right half blank. */
+const agyRowOf = (tree: unknown) => rowOf(tree, AGY, NOTHING)
+const agyOrder = async ($: Engine, columns: number) => {
+  const ui = await $.ui.mount(props(columns))
+  const lines = textLines(await ui.drawn())
+  await ui.unmount()
+  const at = (re: RegExp) => lines.findIndex(l => re.test(l.text))
+
+  return { order: [at(/ · main/), at(CODEX), at(AGY), at(/^Context /), at(BRANCH)], agyBoxes: lines.filter(l => AGY.test(l.text)).length }
+}
+const ascending = (order: readonly number[]) => order.every(i => i >= 0) && order.every((x, i) => i === 0 || (order[i - 1] ?? 0) < x)
+
+test('two to a row, AGY has the row under main|Codex at the left pair width, the right half blank, then the context', async ($, on) => {
+  engine(on, { agy: 'sample' })
+  await dashboard($, 'refresh')
+  await check($)
+  await measured($)
+  for (const [columns, widths] of [[70, [35, 34]], [78, [39, 38]], [109, [54, 54]]] as const) {
+    const ui = await $.ui.mount(props(columns))
+    const row = agyRowOf(await ui.drawn())
+    await ui.unmount()
+    expect(row).toBeDefined()
+    expect([row?.props?.flexDirection, row?.props?.columnGap, row?.props?.width]).toEqual(['row', 1, columns])
+    expect(kids(row).map(k => k.props?.width)).toEqual(widths)
+    // The right half is plain space: no frame, nothing in it.
+    expect([kids(kids(row)[1]).length, kids(row)[1]?.props?.borderStyle]).toEqual([0, undefined])
+    expect(kids(row)[0]?.props?.borderStyle).toBe('round')
+    const { order, agyBoxes } = await agyOrder($, columns)
+    expect([ascending(order), agyBoxes]).toEqual([true, 1]) // main, Codex, AGY, Context, branch
+  }
+})
+
+test('stacked (under 70 columns, or compact) AGY is a full-width box right after Codex, before the context', async ($, on) => {
+  engine(on, { agy: 'sample' })
+  await dashboard($, 'refresh')
+  await check($)
+  await measured($)
+  for (const columns of [69, 64]) {
+    const ui = await $.ui.mount(props(columns))
+    const tree = await ui.drawn()
+    await ui.unmount()
+    expect([panelOf(tree, AGY)?.props?.width, agyRowOf(tree)]).toEqual([columns, undefined])
+    expect(ascending((await agyOrder($, columns)).order)).toBe(true)
+  }
+  await dashboard($, 'layout compact')
+  const ui = await $.ui.mount(props(78))
+  const tree = await ui.drawn()
+  await ui.unmount()
+  expect([panelOf(tree, AGY)?.props?.width, agyRowOf(tree)]).toEqual([78, undefined])
+  expect(ascending((await agyOrder($, 78)).order)).toBe(true)
+})
+
+test('wide: AGY sits in the left column after Codex and before the context, once, at the column width', async ($, on) => {
+  engine(on, { agy: 'sample' })
+  await dashboard($, 'refresh')
+  await check($)
+  await measured($)
+  for (const columns of [110, 120]) {
+    const ui = await $.ui.mount(props(columns))
+    const tree = await ui.drawn()
+    await ui.unmount()
+    expect([panelOf(tree, AGY)?.props?.width, agyRowOf(tree)]).toEqual([Math.floor((columns - 2) / 2), undefined])
+    const { order, agyBoxes } = await agyOrder($, columns)
+    expect([ascending(order), agyBoxes]).toEqual([true, 1])
+  }
+  await dashboard($, 'layout wide')
+  expect((await agyOrder($, 78)).agyBoxes).toBe(1)
+})
+
+test('AGY without a Codex box still has its row under main, then the context', async ($, on) => {
+  engine(on, { codex: false, agy: 'sample' })
+  await dashboard($, 'refresh')
+  await measured($)
+  const ui = await $.ui.mount(props(78))
+  const row = agyRowOf(await ui.drawn())
+  await ui.unmount()
+  expect(kids(row).map(k => k.props?.width)).toEqual([39, 38])
+  const { order } = await agyOrder($, 78)
+  expect([order[0] ?? -1, order[2] ?? -1, order[3] ?? -1].every((i, k, all) => i >= 0 && (k === 0 || (all[k - 1] ?? 0) < i))).toBe(true)
+})
+
+test('without an AGY reading there is no AGY row, no blank half and no legend entry', async ($, on) => {
+  engine(on)
+  await dashboard($, 'refresh')
+  await check($)
+  for (const columns of [64, 78, 120]) {
+    const ui = await $.ui.mount(props(columns))
+    const tree = await ui.drawn()
+    expect([panelOf(tree, AGY), agyRowOf(tree)]).toEqual([undefined, undefined])
+    expect(await ui.find({ text: /^ AGY$/ })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('with agy failing from the first read, the AGY box is there with a note in its half row', async ($, on) => {
+  engine(on, { agy: 'down' })
+  await dashboard($, 'refresh')
+  const ui = await $.ui.mount(props(78))
+  const row = agyRowOf(await ui.drawn())
+  expect(textOf(kids(row)[0])).toContain('agy usage unavailable')
+  await ui.unmount()
+})
+
+// The log takes the rows the panels leave: the AGY box takes 5 (its frame, title and two windows), 6 with a note.
+test('the log is given the rows the AGY box leaves it, one more when it carries a note', async ($, on) => {
+  const world: { agy?: 'sample' | 'down' } = {}
+  engine(on, world)
+  await dashboard($, 'refresh')
+  await check($)
+  for (let i = 1; i <= 9; i++) await $.turn.start({ text: `prompt ${i}`, turnId: `L${i}` })
+  const logRowsOf = async (columns: number, bodyRows: number) => {
+    const ui = await $.ui.mount(props(columns, bodyRows))
+    const n = within(await ui.drawn(), x => x.type === 'Text' && /^\d\d:\d\d:\d\d$/.test(textOf(x))).length
+    await ui.unmount()
+    return n
+  }
+  // The fewest body rows that give the log its full 8.
+  const fullLogAt = async (columns: number) => {
+    for (let rows = 20; rows <= 90; rows++) if ((await logRowsOf(columns, rows)) === 8) return rows
+    return -1
+  }
+  const without = [await fullLogAt(78), await fullLogAt(64)]
+  world.agy = 'sample'
+  await dashboard($, 'refresh')
+  const plain = [await fullLogAt(78), await fullLogAt(64)]
+  world.agy = 'down'
+  await dashboard($, 'refresh')
+  const noted = [await fullLogAt(78), await fullLogAt(64)]
+  expect(without.every(n => n > 0)).toBe(true)
+  expect(plain.map((n, i) => n - (without[i] ?? 0))).toEqual([5, 5])
+  expect(noted.map((n, i) => n - (plain[i] ?? 0))).toEqual([1, 1])
 })

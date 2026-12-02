@@ -1,7 +1,7 @@
 {
   "name": "cc-dashboard",
   "version": "0.2.0",
-  "description": "A live agent dashboard built on Flightdeck: main model vitals (with Fable weekly usage), the architect, every permission check, subagent cards and swimlanes (codex exec runs included), a turn receipt and a session log, plus Codex usage, the branch (unreviewed / changed files) and other sessions waiting on you. Real session data only.",
+  "description": "A live agent dashboard built on Flightdeck: main model vitals (with Fable weekly usage), the architect, every permission check, subagent cards and swimlanes (codex exec runs included), a turn receipt and a session log, plus Codex and Gemini (AGY) usage, the branch (unreviewed / changed files) and other sessions waiting on you. Real session data only.",
   "author": {
     "name": "Kai Su"
   },
@@ -28,9 +28,9 @@
     },
     "panels": {
       "title": "Panels",
-      "description": "Comma-separated panels in display order: main, codex, git, architect, gate, agents, loops, receipt, log. Leave one out to hide it.",
+      "description": "Comma-separated panels in display order: main, codex, agy, git, architect, gate, agents, loops, receipt, log. Leave one out to hide it.",
       "type": "string",
-      "default": "main,codex,git,architect,gate,agents,loops,receipt,log"
+      "default": "main,codex,agy,git,architect,gate,agents,loops,receipt,log"
     },
     "motion": {
       "title": "Motion",

@@ -99,8 +99,8 @@ export const normalizeLog = (stored: unknown): LogLine[] =>
 
 // ---------------------------------------------------------------- config
 
-export type Panel = 'main' | 'codex' | 'git' | 'architect' | 'gate' | 'agents' | 'loops' | 'receipt' | 'log'
-const PANELS: readonly Panel[] = ['main', 'codex', 'git', 'architect', 'gate', 'agents', 'loops', 'receipt', 'log']
+export type Panel = 'main' | 'codex' | 'agy' | 'git' | 'architect' | 'gate' | 'agents' | 'loops' | 'receipt' | 'log'
+const PANELS: readonly Panel[] = ['main', 'codex', 'agy', 'git', 'architect', 'gate', 'agents', 'loops', 'receipt', 'log']
 
 export type Config = {
   architect: RegExp
@@ -194,7 +194,7 @@ export const terminalWidth = (viewportColumns: number, bodyColumns: number) =>
 // ---------------------------------------------------------------- palette
 
 export type Palette = 'theme' | 'pastel'
-export type Colors = Record<'main' | 'agent' | 'gate' | 'cleared' | 'arch' | 'codex' | 'branch' | 'ok' | 'amber' | 'warn' | 'dim' | 'faint' | 'text', string>
+export type Colors = Record<'main' | 'agent' | 'gate' | 'cleared' | 'arch' | 'codex' | 'agy' | 'branch' | 'ok' | 'amber' | 'warn' | 'dim' | 'faint' | 'text', string>
 
 /**
  * `theme` names the person's own theme colours (they follow light, dark and colour-blind themes);
@@ -208,6 +208,7 @@ export const PALETTES: Record<Palette, Colors> = {
     cleared: 'permission',
     arch: 'merged',
     codex: 'ide',
+    agy: 'bashBorder',
     branch: 'promptBorder',
     ok: 'success',
     amber: 'warning',
@@ -223,6 +224,7 @@ export const PALETTES: Record<Palette, Colors> = {
     cleared: '#5eead4',
     arch: '#c4b5fd',
     codex: '#60a5fa',
+    agy: '#f9a8d4',
     branch: '#d0d7de',
     ok: '#86efac',
     amber: '#fcd34d',
@@ -777,13 +779,14 @@ export type ColumnRow = PairRow | 'ctx'
 
 /**
  * The column's rows with the context line put in: right after the row that holds the main box, or
- * after the Codex box when that is the next row. The context belongs to the main box, so a column
- * without the main box has no context line.
+ * after the Codex box when that is the next row, and after the AGY box when that follows. The context
+ * belongs to the main box, so a column without the main box has no context line.
  */
 export const withCtx = (rows: readonly PairRow[]): ColumnRow[] => {
   const main = rows.findIndex(r => r === 'main' || (typeof r !== 'string' && r.includes('main')))
   if (main < 0) return [...rows]
-  const at = rows[main] === 'main' && rows[main + 1] === 'codex' ? main + 2 : main + 1
+  const afterCodex = rows[main] === 'main' && rows[main + 1] === 'codex' ? main + 2 : main + 1
+  const at = rows[afterCodex] === 'agy' ? afterCodex + 1 : afterCodex
   return [...rows.slice(0, at), 'ctx', ...rows.slice(at)]
 }
 

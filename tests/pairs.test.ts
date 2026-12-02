@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Panel } from '../hooks/core'
-import { cells, narrowEffort, pairRows, pairWidths, withCtx, wrapRows } from '../hooks/core'
+import { cells, narrowEffort, pairRows, pairWidths, parseConfig, withCtx, wrapRows } from '../hooks/core'
 
 // Side-by-side panels: in a single-column pane at least 70 columns wide, main|Codex and branch|gate
 // share a row. These are the pure pieces; tests/pairs-pane.test.ts draws them.
@@ -78,4 +78,33 @@ test('the context line follows the main box, or the Codex box under it; without 
   expect(withCtx(['codex', 'main', 'log'])).toEqual(['codex', 'main', 'ctx', 'log'])
   expect(withCtx(['codex', 'git', 'log'])).toEqual(['codex', 'git', 'log'])
   expect(withCtx([])).toEqual([])
+})
+
+// ---------------------------------------------------------------- the AGY box
+
+const WITH_AGY: Panel[] = ['main', 'codex', 'agy', 'git', 'architect', 'gate', 'agents', 'loops', 'receipt', 'log']
+
+test('the default panels list AGY right after Codex, and a saved list without it hides it', () => {
+  expect(parseConfig({}).panels).toEqual(WITH_AGY)
+  expect(parseConfig({ panels: 'main,codex,git,gate' }).panels).toEqual(['main', 'codex', 'git', 'gate'])
+  expect(parseConfig({ panels: 'main,agy' }).panels).toEqual(['main', 'agy'])
+})
+
+test('AGY is a row of its own right after main|Codex, whether or not Codex is there', () => {
+  expect(pairRows(WITH_AGY)).toEqual([['main', 'codex'], 'agy', ['git', 'gate'], 'architect', 'agents', 'loops', 'receipt', 'log'])
+  expect(pairRows(WITH_AGY.filter(p => p !== 'codex'))).toEqual(['main', 'agy', ['git', 'gate'], 'architect', 'agents', 'loops', 'receipt', 'log'])
+})
+
+test('the context line comes after the Codex box and then the AGY box that follow the main box', () => {
+  expect(withCtx(pairRows(WITH_AGY))).toEqual([['main', 'codex'], 'agy', 'ctx', ['git', 'gate'], 'architect', 'agents', 'loops', 'receipt', 'log'])
+  expect(withCtx(WITH_AGY)).toEqual(['main', 'codex', 'agy', 'ctx', 'git', 'architect', 'gate', 'agents', 'loops', 'receipt', 'log'])
+  expect(withCtx(['main', 'agy', 'git'])).toEqual(['main', 'agy', 'ctx', 'git'])
+  expect(withCtx(['main', 'codex', 'git'])).toEqual(['main', 'codex', 'ctx', 'git'])
+})
+
+test('an AGY box that is not next to the main box (or its Codex box) stays where the person put it', () => {
+  expect(withCtx(['main', 'git', 'agy'])).toEqual(['main', 'ctx', 'git', 'agy'])
+  expect(withCtx(['main', 'agy', 'codex'])).toEqual(['main', 'agy', 'ctx', 'codex'])
+  expect(withCtx(['agy', 'main', 'log'])).toEqual(['agy', 'main', 'ctx', 'log'])
+  expect(withCtx(['agy', 'git'])).toEqual(['agy', 'git'])
 })

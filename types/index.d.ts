@@ -117,6 +117,15 @@ export type CodexQuota = {
   serverAtMs?: number
 }
 
+/** The Gemini quota `agy usage --json` reports (used percent per window); `readAtMs` is the last successful read. */
+export type AgyQuota = {
+  fiveHour?: UsageWindow
+  weekly?: UsageWindow
+  /** Why the figures are missing or may be old, when they are. */
+  note?: string
+  readAtMs?: number
+}
+
 /** The Fable weekly window from /api/oauth/usage; `isStale` when the last ask failed and the figure may be old. */
 export type FableQuota = { window?: UsageWindow; isStale: boolean }
 
@@ -168,6 +177,8 @@ declare module 'claude-code' {
       roster: Roster
       /** Codex's usage windows; null until read, or where Codex cannot be read (no USERPROFILE or SystemRoot). */
       codex: CodexQuota | null
+      /** The Gemini quota of the Antigravity CLI; null until read, or where agy is not installed (no LOCALAPPDATA or no agy.exe). */
+      agy: AgyQuota | null
       /** The session's repository; null outside one, or when git cannot be read. */
       git: GitSnap | null
       /** The Fable weekly window; null until first asked. */
