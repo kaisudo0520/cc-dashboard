@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { AGY_EPOCH_CUTOFF_MS, AGY_POLL_MS, AGY_TIMEOUT_MS, mergeAgy, parseAgyUsage, readAgyQuota } from '../hooks/lib/agy-quota'
+import { AGY_EPOCH_CUTOFF_MS, AGY_TIMEOUT_MS, mergeAgy, parseAgyUsage, readAgyQuota } from '../hooks/lib/agy-quota'
 import type { AgyIo } from '../hooks/lib/agy-quota'
 import { AGY_USAGE_SAMPLE } from './fixtures/agy-usage-sample'
 
@@ -41,8 +41,7 @@ const expectNoteOnly = (quota: AgyQuota): void => {
 }
 
 // ---- constants the rest of the plugin leans on
-test('the poll, process timeout and epoch cutoff are 5 minutes, 20 seconds and one day', async () => {
-  expect(AGY_POLL_MS).toBe(300_000)
+test('the process timeout and epoch cutoff are 20 seconds and one day', async () => {
   expect(AGY_TIMEOUT_MS).toBe(20_000)
   expect(AGY_EPOCH_CUTOFF_MS).toBe(86_400_000)
 })

@@ -82,7 +82,7 @@ git clone https://github.com/kaisudo0520/cc-dashboard.git <folder>
 
 - **來源：** 經 `$.process.run` 執行 `agy.exe usage --json`（20 秒逾時；輸出被截斷視為失敗），內容是 agy 自己的用量報告，不消耗 token。只讀 `Gemini Models` 群組，不讀 `Claude and GPT models`；群組內的項目依 `window`（`5h`／`weekly`）分辨，沒有 `window` 才看 id（`gemini-5h`／`gemini-weekly`），絕不依位置。
 - **數字：** 已用 % ＝（1 − 剩餘比例）× 100，保留完整精度並夾在 0–100；剩餘比例缺少或不是有限數字的項目，該視窗就不顯示（絕不顯示成 0%）。重設時間在 epoch（agy 在沒有開啟中的視窗時送的值）、離 epoch 一天以內、格式無效或缺少時，不顯示距重設的時間。
-- **時機：** 每 5 分鐘一次，只在面板顯示時進行，失敗後等的時間與成功相同。AGY 框的 `↻`（熱鍵 `g`）或 `/dashboard refresh` 立刻重讀，面板隱藏時也可；已有讀取在進行時按下會被忽略。`/dashboard reset` 與 `/clear` 不動它。
+- **時機：** 面板第一次顯示時讀一次（第一次失敗也不會重試；若面板還沒顯示過就先手動讀過，那次就算這一次，第一次顯示時不會再讀），之後只在你要求時才讀，不做定時讀取，因為在 Windows 上每次執行 `agy.exe` 都可能彈出主控台視窗。AGY 框的 `↻`（熱鍵 `g`）或 `/dashboard refresh` 立刻重讀，面板隱藏時也可；已有讀取在進行時按下會被忽略。`/dashboard reset` 與 `/clear` 不動它。
 - **失敗：** 非零結束碼、逾時、輸出不是用量報告（含未登入的 CLI，其 status 不是 `SUCCESS`）時，顯示固定的一行說明（執行失敗為 `agy usage unavailable`，回應讀不懂為 `agy usage unreadable`；輸出內容一概不照抄），並保留上次成功的數字與當時的時間。成功的讀取會整個取代舊的，所以新讀數沒有的視窗就不再顯示。
 - **登入：** agy 自己保管登入。本 plugin 絕不尋找、讀取、保存或傳送 agy 的 OAuth token（Antigravity 的條款禁止處理它們），只是執行這支 CLI。
 
@@ -112,7 +112,7 @@ git clone https://github.com/kaisudo0520/cc-dashboard.git <folder>
 - **未審**＝已更新、但內容與「最近一次審查所見」不同的檔案數。
 - 審查紀錄（本 plugin 的兩種寫入之一，另一種是「等你回應」的等待標記）：自己的 `$.store`，key `git-reviewed:<repository 根目錄>`，值為「路徑 → 內容雜湊」；另有第二個 key `git-reviewed-index` 記住最近寫入的 8 個 repository 的順序，只保留這 8 個、每個 2000 個路徑（超過就存 `too-many-paths`，顯示 `unreviewed ?`；未追蹤檔案超過 500 個時不產生雜湊，同樣顯示 `unreviewed ?`，也不寫入紀錄）。只在這些時刻寫入：(1) `Skill` 工具呼叫的 skill 名稱含 `review`；(2) `Agent` 工具呼叫的 `subagent_type` 含 `review`——兩者都在呼叫開始時讀樹，呼叫未被拒絕、未回報錯誤才寫入；(3) 你自己輸入（`composer`／`bridge`／`sdk`）的 `/…review` 斜線指令，送出當下讀樹並寫入。
 
-Fable、Codex、AGY、git 與其他 session 的等待只在面板顯示時輪詢（每 2 秒檢查哪個到期），面板關閉或在背景分頁時不做定時的請求、不開定時的程序。以下情況不論面板狀態都會進行：為了知道自己標記檔的檔名，session 啟動時（或要寫標記而 pid 還不知道時）會查一次 registry 與 `tasklist`；審查觸發（上述 `Skill`／`Agent` 呼叫，或你輸入的 `/…review`）會讀 git 樹；`/dashboard refresh` 會立刻查詢與讀取；等待標記則依事件寫入（見「等你回應」）。
+Fable、Codex、git 與其他 session 的等待只在面板顯示時輪詢（每 2 秒檢查哪個到期）；AGY 只在面板第一次顯示時讀一次，之後只在你要求時才讀。面板關閉或在背景分頁時不做定時的請求、不開定時的程序。以下情況不論面板狀態都會進行：為了知道自己標記檔的檔名，session 啟動時（或要寫標記而 pid 還不知道時）會查一次 registry 與 `tasklist`；審查觸發（上述 `Skill`／`Agent` 呼叫，或你輸入的 `/…review`）會讀 git 樹；`/dashboard refresh` 會立刻查詢與讀取；等待標記則依事件寫入（見「等你回應」）。
 
 ## 推測，不是量測
 

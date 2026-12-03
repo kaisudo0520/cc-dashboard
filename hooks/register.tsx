@@ -95,7 +95,7 @@ import {
 import type { ColumnRow, Config, Meter, Panel, PairRow } from './core'
 import { describeCodex } from './lib/codex'
 import { ROLLOUT_QUERY, mergeCodex, readCodexQuota } from './lib/codex-quota'
-import { AGY_POLL_MS, mergeAgy, readAgyQuota } from './lib/agy-quota'
+import { mergeAgy, readAgyQuota } from './lib/agy-quota'
 import { FABLE_POLL_MS, fableFromUsage, nextFableDelay } from './lib/fable'
 import { backgroundIdOf, parseNotifications } from './lib/notify'
 import { serial } from './lib/serial'
@@ -356,7 +356,9 @@ async function refreshAgy($: EngineInterface) {
   await update($, agy, old => (reading === null ? null : mergeAgy(old, reading)))
 }
 
-// ↻ on the AGY box, and /dashboard refresh: reads now, unless a read is already under way; the schedule starts over.
+// ↻ on the AGY box, and /dashboard refresh: reads now, unless a read is already under way. The schedule
+// reads AGY once, when the pane is first shown, and never again: each run of agy.exe can open a console
+// window on Windows, so after that only a press or /dashboard refresh reads it.
 async function askAgy($: EngineInterface) {
   if (!busy.has('agy')) await runSource($, 'agy')
 }
@@ -564,12 +566,15 @@ async function codexSettled($: EngineInterface, id: string, ran: { deny?: string
 // ---------------------------------------------------------------- polling
 // Fable, Codex, AGY, git and the other sessions' waits are read on their own schedules, and only while
 // the pane is showing: a pane nobody sees costs no request and no process. One pump looks every 2
-// seconds and starts whichever is due and not already running.
+// seconds and starts whichever is due and not already running. AGY is the exception to "schedule": it
+// is read once, when the pane is first shown, and then only on request (see askAgy).
 
 type Source = 'fable' | 'codex' | 'agy' | 'git' | 'others'
 const SOURCES: readonly Source[] = ['fable', 'codex', 'agy', 'git', 'others']
 const dueAt: Record<Source, number> = { fable: 0, codex: 0, agy: 0, git: 0, others: 0 }
 const busy = new Set<Source>()
+// The wait after an AGY read, good or failed: dueAt becomes Infinity, so the pump never starts it again.
+const AGY_NEVER_AGAIN = Number.POSITIVE_INFINITY
 let pump: Timer | undefined
 
 async function isPaneShown($: EngineInterface) {
@@ -586,7 +591,7 @@ async function readSource($: EngineInterface, source: Source): Promise<number> {
       return 300_000
     case 'agy':
       await refreshAgy($)
-      return AGY_POLL_MS
+      return AGY_NEVER_AGAIN
     case 'git':
       await refreshGit($)
       return 30_000
@@ -596,9 +601,10 @@ async function readSource($: EngineInterface, source: Source): Promise<number> {
 }
 
 // A read that throws is tried again after the usual wait, or for Fable after its next backoff.
+// AGY is never tried again by the schedule, after a failure as after a good read.
 function failureWait(source: Source) {
   if (source === 'fable') return (fableDelayMs = nextFableDelay(fableDelayMs, false, undefined))
-  return source === 'codex' ? 300_000 : source === 'agy' ? AGY_POLL_MS : source === 'git' ? 30_000 : 5_000
+  return source === 'codex' ? 300_000 : source === 'agy' ? AGY_NEVER_AGAIN : source === 'git' ? 30_000 : 5_000
 }
 
 async function runSource($: EngineInterface, source: Source) {
@@ -685,7 +691,7 @@ export const register: Register = (on, options) => {
       return { text: 'Dashboard reset.' }
     }
     if (verb === 'refresh') {
-      // Read now, whether or not the pane shows; the schedules start over from here. Fable keeps its own.
+      // Read now, whether or not the pane shows; the schedules start over from here. Fable keeps its own, and AGY stays manual-only.
       sessionsAt = 0
       await Promise.all([askCodex($), askAgy($), ...(['git', 'others'] as const).filter(src => !busy.has(src)).map(src => runSource($, src))])
       return { text: 'Asked the server for Codex usage, read the AGY (Gemini) usage, the branch and the other sessions waiting on you again.' }

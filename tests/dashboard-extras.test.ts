@@ -777,34 +777,32 @@ test('a panels list without agy hides the AGY box, its legend entry and its summ
   await inline.unmount()
 })
 
-test('AGY is read only while the pane shows, every 5 minutes, after a failed read as after a good one', async ($, on) => {
-  const { w, clock } = engine(on, withAgy())
-  await $.session.start({ cwd: '/repo' } as never)
-  await clock.advance(5_000)
-  await settle()
-  expect(w.agyCalls.length).toBe(0) // hidden: nothing is run
-  w.shown = true
-  await clock.advance(2_000)
-  await settle()
-  expect(w.agyCalls.length).toBe(1)
-  await clock.advance(4 * 60_000)
-  await settle()
-  expect(w.agyCalls.length).toBe(1) // not yet due
-  await clock.advance(61_000)
-  await settle()
-  expect(w.agyCalls.length).toBe(2)
-
-  w.agyOut = AGY_DOWN
-  await clock.advance(302_000)
-  await settle()
-  expect(w.agyCalls.length).toBe(3)
-  await clock.advance(4 * 60_000)
-  await settle()
-  expect(w.agyCalls.length).toBe(3) // a failure waits as long as a success
-  await clock.advance(61_000)
-  await settle()
-  expect(w.agyCalls.length).toBe(4)
-})
+for (const [how, out] of [['a good first read', AGY_OK], ['a failed first read', AGY_DOWN]] as const) {
+  test(`AGY is read once when the pane first shows and never again by the schedule, after ${how}; a press reads again`, async ($, on) => {
+    const { w, clock } = engine(on, withAgy({ agyOut: out }))
+    await $.session.start({ cwd: '/repo' } as never)
+    await clock.advance(5_000)
+    await settle()
+    expect(w.agyCalls.length).toBe(0) // hidden: nothing is run
+    w.shown = true
+    await clock.advance(2_000)
+    await settle()
+    expect(w.agyCalls.length).toBe(1) // the first show reads once
+    await clock.advance(30 * 60_000)
+    await settle()
+    expect(w.agyCalls.length).toBe(1) // far past 5 minutes: the schedule runs nothing more
+    const ui = await $.ui.mount(props(64))
+    await ui.press({ key: 'agy-refresh' })
+    await settle()
+    expect(w.agyCalls.length).toBe(2) // a press reads now
+    await ui.unmount()
+    await refresh($)
+    expect(w.agyCalls.length).toBe(3) // so does /dashboard refresh
+    await clock.advance(30 * 60_000)
+    await settle()
+    expect(w.agyCalls.length).toBe(3) // and the schedule stays silent after a manual read too
+  })
+}
 
 test('a failed read keeps the last windows and says why; the next good read clears the note', async ($, on) => {
   const { w } = engine(on, withAgy())
@@ -833,30 +831,40 @@ test('a first read that fails shows the AGY box with its note and no figures', a
   await ui.unmount()
 })
 
-test('the button, the refresh command and the schedule never start a second agy while one runs; it unlocks when it ends', async ($, on) => {
+test('the schedule, the button and the refresh command never start a second agy while one runs; it unlocks when it ends', async ($, on) => {
   const { w, clock } = engine(on, withAgy())
+  const hold = () => {
+    let release: () => void = () => undefined
+    w.agyHold = new Promise<void>(done => {
+      release = done
+    })
+    return release
+  }
+  // The first read comes from the schedule and is still under way (the box has no figures yet, so there is no button to press).
+  let release = hold()
   await $.session.start({ cwd: '/repo' } as never)
-  await refresh($)
+  w.shown = true
+  await clock.advance(2_000)
+  await settle()
   expect(w.agyCalls.length).toBe(1)
-  let release: () => void = () => undefined
-  w.agyHold = new Promise<void>(done => {
-    release = done
-  })
+  await refresh($)
+  await clock.advance(10_000) // the pump looks again while the read runs
+  await settle()
+  expect(w.agyCalls.length).toBe(1) // one process for the schedule and the command
+  release()
+  await settle()
+  // Now the box has figures: a press starts a read, and presses and the command during it start none.
+  release = hold()
   const ui = await $.ui.mount(props(64))
   await ui.press({ key: 'agy-refresh' })
   await settle()
   expect(w.agyCalls.length).toBe(2)
   await ui.press({ key: 'agy-refresh' })
-  const asked = refresh($)
+  await refresh($)
+  await clock.advance(10_000)
   await settle()
-  expect(w.agyCalls.length).toBe(2)
-  // The pane shows and the 5 minutes since the first read have passed: the schedule is due, but a read is under way.
-  w.shown = true
-  await clock.advance(310_000)
-  await settle()
-  expect(w.agyCalls.length).toBe(2) // one process for the four asks
+  expect(w.agyCalls.length).toBe(2) // one process for the three asks
   release()
-  await asked
   await settle()
   w.agyHold = null
   await ui.press({ key: 'agy-refresh' })

@@ -15,7 +15,6 @@ export type AgyIo = {
   now: () => Promise<number>
 }
 
-export const AGY_POLL_MS = 300_000
 export const AGY_TIMEOUT_MS = 20_000
 // A reset time at or within a day of the epoch is how agy says "no window is open" (it sends 1970-01-01).
 export const AGY_EPOCH_CUTOFF_MS = 86_400_000
